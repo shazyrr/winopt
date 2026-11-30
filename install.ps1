@@ -409,18 +409,55 @@ function Invoke-Cleanup {
 
 # Очистка хранилища компонентов через DISM (безопасно, системная команда).
 # Убирает старые версии обновлений из WinSxS. Требует админа.
+# Показывает, что делалось и сколько места освободилось на системном диске.
 function Invoke-ComponentCleanup {
     Write-Title "ОЧИСТКА ХРАНИЛИЩА КОМПОНЕНТОВ (DISM)"
     if (-not (Test-IsAdmin)) {
         Write-Warn "Нужны права администратора. Запусти инструмент от имени администратора."
         return
     }
-    Write-Info "Запускаю DISM StartComponentCleanup. Это может занять несколько минут..."
+
+    $driveLetter = $env:SystemDrive.TrimEnd(':')
+    try { $before = [long](Get-PSDrive $driveLetter -ErrorAction Stop).Free } catch { $before = $null }
+
+    Write-Info "Что будет сделано: удаление устаревших (замещённых обновлениями) версий"
+    Write-Info "компонентов Windows из хранилища WinSxS. Активные компоненты не трогаются."
+    Write-Host ""
+
+    # Предварительный анализ хранилища (размер и рекомендация DISM)
+    Write-Info "Анализирую хранилище компонентов..."
     try {
-        dism.exe /Online /Cleanup-Image /StartComponentCleanup | Out-Host
-        Write-Ok "Очистка хранилища компонентов завершена."
+        $analyze = & dism.exe /Online /Cleanup-Image /AnalyzeComponentStore 2>&1
+        $analyze | Where-Object {
+            $_ -match 'Component Store|Reclaimable|Recommended|хранилищ|подлежащ|Рекоменд|очистк'
+        } | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+    } catch { }
+
+    Write-Host ""
+    Write-Info "Удаляю старые версии компонентов. Это может занять несколько минут..."
+    try {
+        & dism.exe /Online /Cleanup-Image /StartComponentCleanup | Out-Host
     } catch {
         Write-Err "DISM завершился с ошибкой: $($_.Exception.Message)"
+        return
+    }
+
+    Write-Host ""
+    Write-Ok "Очистка хранилища компонентов завершена."
+    Write-Info "Удалены устаревшие версии компонентов Windows (папка WinSxS)."
+
+    if ($null -ne $before) {
+        try {
+            $after = [long](Get-PSDrive $driveLetter -ErrorAction Stop).Free
+            $freed = $after - $before
+            if ($freed -gt 0) {
+                Write-Ok ("Освобождено на диске {0}: {1}" -f $env:SystemDrive, (Format-Size $freed))
+            } else {
+                Write-Info "Дополнительно места не освободилось — хранилище уже было оптимизировано."
+            }
+        } catch {
+            Write-Info "Свободное место на диске оценить не удалось."
+        }
     }
 }
 
